@@ -1,0 +1,20 @@
+@import "@fontsource/cormorant-garamond/400.css";
+@import "@fontsource/cormorant-garamond/500.css";
+@import "@fontsource/cormorant-garamond/400-italic.css";
+@import "@fontsource/inter/400.css";
+@import "@fontsource/inter/500.css";
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root { --alabaster:#F7F5F0; --charcoal:#1A1A1A; --travertine:#E5E0D8; --bronze:#9A7B56; --hairline:rgba(26,26,26,.12); }
+html { background: var(--alabaster); }
+body { color: var(--charcoal); font-family: Inter, system-ui, sans-serif; -webkit-font-smoothing: antialiased; }
+
+@layer components {
+  .spec   { @apply font-sans text-[11px] uppercase tracking-technical; }   /* technical labels, dimensions */
+  .title  { @apply font-serif font-medium tracking-tight; }                /* architectural titles */
+  .hair   { @apply border border-hairline; }
+}
+/* No bounce, no glow: transitions are linear-ish and short */
+* { transition-timing-function: cubic-bezier(.22,.61,.36,1); }
