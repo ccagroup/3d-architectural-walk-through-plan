@@ -3,8 +3,8 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { Residence, RoomKind } from "@/data/schema";
 import { PALETTES, allAdjacent, autoLinks, generateResidence, normalize, outerSpans, validate, type Draft, type DraftRoom, type PaletteId } from "@/lib/generate";
 import { loadImage, saveImage, shrinkImage, type PlanImage } from "@/lib/customStore";
-import { detectRooms, roomAtPixel, guessKinds, kindFromText, type Detection } from "@/lib/detect";
-import { readWords } from "@/lib/ocr";
+import { detectRooms, roomAtPixel, guessKinds, kindFromText, seedRooms, snapEdges, type Detection } from "@/lib/detect";
+import { readWords, sizeLabels, areaLabels } from "@/lib/ocr";
 
 const KINDS: { id: RoomKind; label: string; fill: string }[] = [
   { id: "living", label: "Living room", fill: "#EFE6D2" }, { id: "dining", label: "Dining", fill: "#F1E9D6" }, { id: "kitchen", label: "Kitchen", fill: "#E9E2D2" },
@@ -185,6 +185,31 @@ export default function AddResidencePanel({ initial, existing, onClose, onSave, 
     im.src = src;
   });
 
+  /** Closes small gaps so neighbours share a wall, then leaves out rooms that still touch nothing. */
+  const tidyRooms = (made: DraftRoom[]) => {
+    const rs = made.map((r) => ({ ...r }));
+    for (let pass = 0; pass < 2; pass++) for (const A of rs) for (const B of rs) {
+      if (A === B) continue;
+      const yo = Math.min(A.y + A.d, B.y + B.d) - Math.max(A.y, B.y), xo = Math.min(A.x + A.w, B.x + B.w) - Math.max(A.x, B.x);
+      const gx = B.x - (A.x + A.w), gy = B.y - (A.y + A.d);
+      if (yo >= 1 && gx > 0.001 && gx <= 0.9) { const m = q(A.x + A.w + gx / 2); A.w = q(m - A.x); B.w = q(B.x + B.w - m); B.x = m; }
+      else if (xo >= 1 && gy > 0.001 && gy <= 0.9) { const m = q(A.y + A.d + gy / 2); A.d = q(m - A.y); B.d = q(B.y + B.d - m); B.y = m; }
+    }
+    let kept = rs; const dropped: string[] = [];
+    for (let g = 0; g < 6; g++) {
+      const rep = validate({ ...draft, rooms: kept, entryRoom: "", links: undefined });
+      const bad = kept.filter((r) => rep.errors.some((e) => e.startsWith(`${r.name} cannot be reached`)));
+      if (!bad.length || kept.length - bad.length < 2) break;
+      bad.forEach((x) => dropped.push(x.name)); kept = kept.filter((r) => !bad.includes(r));
+    }
+    return { kept, dropped };
+  };
+  const tidyNow = () => {
+    snap(); const { kept, dropped } = tidyRooms(rooms);
+    setDraft((dr) => ({ ...dr, rooms: kept, entryRoom: "", entryX: undefined, links: undefined }));
+    setNote([dropped.length ? `Closed small gaps between rooms. Left out ${dropped.join(", ")} (no shared wall) — add ${dropped.length === 1 ? "it" : "them"} again with Draw rooms next to the others.` : "Closed small gaps between rooms."]);
+  };
+
   const runDetect = async () => {
     if (!img) return;
     const wm = num(widthM, 0);
@@ -197,7 +222,7 @@ export default function AddResidencePanel({ initial, existing, onClose, onSave, 
       const d = detectRooms(px, { mode: wallMode, sensitivity: sens, widthM: wm });
       setDet(d);
       const ox = 1.5 - d.bx / d.ppm, oy = 1.5 - d.by / d.ppm;
-      setImg({ ...img, w: +(d.w / d.ppm).toFixed(3), ox: +ox.toFixed(3), oy: +oy.toFixed(3), opacity: 0.45 });
+      if (d.rooms.length || readNames) setImg({ ...img, w: +(d.w / d.ppm).toFixed(3), ox: +ox.toFixed(3), oy: +oy.toFixed(3), opacity: 0.45 });
       const mc = document.createElement("canvas"); mc.width = d.w; mc.height = d.h; const mg = mc.getContext("2d")!, md = mg.createImageData(d.w, d.h);
       for (let i = 0; i < d.mask.length; i++) if (d.mask[i]) { md.data[i * 4] = 190; md.data[i * 4 + 1] = 60; md.data[i * 4 + 2] = 40; md.data[i * 4 + 3] = 150; }
       mg.putImageData(md, 0, 0); setMaskUrl(mc.toDataURL());
@@ -209,11 +234,62 @@ export default function AddResidencePanel({ initial, existing, onClose, onSave, 
       };
       let list = d.rooms.map((_, i) => mk(i, kinds[i] as RoomKind));
       snap(); setDraft((dr) => ({ ...dr, rooms: list, entryRoom: "", entryX: undefined, links: undefined })); setSel(null); setTool("select");
-      setNote([`Found ${list.length} room${list.length === 1 ? "" : "s"}. Check the sizes, then fix any name or type.`, ...d.warnings]);
-      if (readNames && list.length) {
+      setNote([`Found ${list.length} room${list.length === 1 ? "" : "s"}. Check the sizes, then fix any name or type.`, ...(list.length < 4 ? ["This picture is too open or low-resolution to trace automatically. Fastest way: choose “Click a room” and click inside each room on the plan — each click fills that room to its walls. (A larger, sharper plan image also reads better.)"] : []), ...d.warnings]);
+      if (readNames) {
         setBusy("Reading the room names on your plan…");
         try {
           const words = await readWords(img.src);
+          const labs = sizeLabels(words);
+          if (labs.length >= 4) {
+            // the plan prints each room's size: build the rooms from those labels (far more reliable than tracing hatched walls)
+            const mw = labs.reduce((t, l) => t + l.w, 0) / labs.length;
+            const xs = labs.map((l) => l.cx), span = Math.max(...xs) - Math.min(...xs) || 0.5;
+            const pm = Math.max(0.5, wm - mw) / span / d.w;                // metres per analysed pixel
+            const raw = labs.map((l) => ({ ...l, x0: l.cx * d.w * pm - (l.w + 0.2) / 2, y0: l.cy * d.h * pm - (l.d + 0.2) / 2, w2: l.w + 0.2, d2: l.d + 0.2 }));
+            const mx = Math.min(...raw.map((r) => r.x0)), my = Math.min(...raw.map((r) => r.y0));
+            const cnt: Record<string, number> = {};
+            const made: DraftRoom[] = raw.map((r, i) => {
+              const k = (r.text ? kindFromText(r.text) : null) ?? (r.w * r.d > 11 ? "bedroom" : "store");
+              cnt[k] = (cnt[k] ?? 0) + 1;
+              const nice = r.text.toLowerCase().replace(/\b\w/g, (c) => c.toUpperCase()) || (KINDS.find((x) => x.id === k)?.label ?? "Room");
+              return { id: `l${i}-${Math.random().toString(36).slice(2, 5)}`, name: nice.slice(0, 28), kind: k as RoomKind, x: q(r.x0 - mx + 1.5), y: q(r.y0 - my + 1.5), w: q(r.w2), d: q(r.d2) };
+            });
+            // trim overlaps so neighbouring rooms share a wall instead of colliding
+            for (let a = 0; a < made.length; a++) for (let b = a + 1; b < made.length; b++) {
+              const A = made[a], B = made[b], ox = Math.min(A.x + A.w, B.x + B.w) - Math.max(A.x, B.x), oy = Math.min(A.y + A.d, B.y + B.d) - Math.max(A.y, B.y);
+              if (ox <= 0.001 || oy <= 0.001) continue;
+              if (ox <= oy) { if (A.x < B.x) { const m = q(B.x + ox / 2); A.w = q(m - A.x); B.w = q(B.x + B.w - m); B.x = m; } else { const m = q(A.x + ox / 2); B.w = q(m - B.x); A.w = q(A.x + A.w - m); A.x = m; } }
+              else { if (A.y < B.y) { const m = q(B.y + oy / 2); A.d = q(m - A.y); B.d = q(B.y + B.d - m); B.y = m; } else { const m = q(A.y + oy / 2); B.d = q(m - B.y); A.d = q(A.y + A.d - m); A.y = m; } }
+            }
+            const bedN: Record<string, number> = {};
+            made.forEach((m) => { if (m.kind === "bedroom" && !/\d/.test(m.name) && made.filter((z) => z.kind === "bedroom").length > 1) { bedN.b = (bedN.b ?? 0) + 1; m.name = `${m.name} ${bedN.b}`; } });
+            snap(); setDraft((dr) => ({ ...dr, rooms: made, entryRoom: "", entryX: undefined, links: undefined }));
+            setImg((im) => im && { ...im, w: +(d.w * pm).toFixed(3), ox: +(1.5 - mx).toFixed(3), oy: +(1.5 - my).toFixed(3), opacity: 0.45 });
+            setNote([`Built ${made.length} rooms from the size labels printed on your plan (${labs.length} found). Positions are approximate — drag rooms so the walls line up with the plan underneath, then fix any name.`]);
+            setTimeout(fit, 60); setBusy(""); return;
+          }
+          const al = areaLabels(words);
+          if (al.length >= 3) {
+            // the plan prints "Kitchen 23.3 m²": grow a room outward from each label until it meets a wall or reaches that area
+            const sr = seedRooms(px, wm, al.map((a) => ({ cx: a.cx, cy: a.cy, area: a.area })));
+            const ok = al.map((a, i) => ({ a, r: sr.rects[i] })).filter((z) => z.r) as { a: typeof al[number]; r: { x: number; y: number; w: number; h: number } }[];
+            if (ok.length >= 3) {
+              const sn = snapEdges(ok.map((z) => z.r), 0.45);
+              const cnt: Record<string, number> = {};
+              const made: DraftRoom[] = ok.map((z, i) => {
+                const k = kindFromText(z.a.text) ?? (z.a.area >= 9 ? "bedroom" : "store");
+                cnt[k] = (cnt[k] ?? 0) + 1;
+                const nice = z.a.text.toLowerCase().replace(/\b\w/g, (c) => c.toUpperCase()).replace(/\bGt\b/, "GT");
+                return { id: `a${i}-${Math.random().toString(36).slice(2, 5)}`, name: nice.slice(0, 28), kind: k as RoomKind, x: q(sn[i].x + 1.5), y: q(sn[i].y + 1.5), w: q(sn[i].w), d: q(sn[i].h) };
+              });
+              const { kept, dropped } = tidyRooms(made);
+              setDraft((dr) => ({ ...dr, rooms: kept, entryRoom: "", entryX: undefined, links: undefined }));
+              
+              setImg((im) => im && { ...im, w: +(sr.w / sr.ppm).toFixed(3), ox: +(1.5 - sr.bx / sr.ppm).toFixed(3), oy: +(1.5 - sr.by / sr.ppm).toFixed(3), opacity: 0.45 });
+              setNote([...(dropped.length ? [`Left out ${dropped.join(", ")} — no shared wall with another room. Add ${dropped.length === 1 ? "it" : "them"} with Draw rooms next to the rest.`] : []), `Built ${kept.length} rooms from the names and areas printed on your plan. Open-plan spaces and rooms without a printed area may be missing — use Draw rooms to add them, and drag edges to fine-tune.`]);
+              setTimeout(fit, 60); setBusy(""); return;
+            }
+          }
           const counts2: Record<string, number> = {}; let named = 0;
           list = list.map((rm, i) => {
             const rr = d.rawRects[i]; if (!rr) return rm;
@@ -455,6 +531,8 @@ export default function AddResidencePanel({ initial, existing, onClose, onSave, 
 
           <div className="shrink-0 border-t border-hairline p-4 space-y-3 bg-alabaster">
             <p className="spec text-charcoal/60">{beds} bedroom{beds === 1 ? "" : "s"} · {area} m² · {bounds.w.toFixed(1)} × {bounds.d.toFixed(1)} m</p>
+            {report.errors.some((e) => e.includes("cannot be reached")) && <button onClick={tidyNow} className="spec px-3 py-2 border border-bronze text-bronze hover:bg-bronze/5">Fix gaps between rooms</button>}
+            {rooms.some((r) => r.w < 0.9 || r.d < 0.9) && <button onClick={() => { snap(); setDraft((dr) => ({ ...dr, rooms: dr.rooms.filter((r) => r.w >= 0.9 && r.d >= 0.9), entryRoom: "", entryX: undefined, links: undefined })); setSel(null); }} className="spec px-3 py-2 border border-bronze text-bronze hover:bg-bronze/5">Remove tiny rooms ({rooms.filter((r) => r.w < 0.9 || r.d < 0.9).length})</button>}
             {(report.errors.length > 0 || report.warnings.length > 0) && <ul className="text-[12px] leading-snug space-y-1 max-h-24 overflow-y-auto">
               {report.errors.slice(0, 4).map((m, i) => <li key={"e" + i} className="text-[#8A3B2E]">• {m}</li>)}
               {report.warnings.map((m, i) => <li key={"w" + i} className="text-charcoal/55">• {m}</li>)}

@@ -43,9 +43,18 @@ export function downscale(src: Img, maxSide: number): Img {
   return { data: out, width: w, height: h };
 }
 
+/** Typical paper brightness (median) — lets us treat light-grey CAD linework as ink. */
+function paperLum(img: Img): number {
+  const { data, width: w, height: h } = img, hist = new Int32Array(256), step = Math.max(1, Math.floor((w * h) / 60000));
+  let n = 0; for (let i = 0; i < w * h; i += step) { hist[Math.round(0.299 * data[i * 4] + 0.587 * data[i * 4 + 1] + 0.114 * data[i * 4 + 2])]++; n++; }
+  let acc = 0; for (let v = 0; v < 256; v++) { acc += hist[v]; if (acc >= n * 0.5) return v; }
+  return 240;
+}
+const inkThreshold = (img: Img, s: number) => Math.max(60, paperLum(img) - (70 - 50 * s));
+
 function wallMask(img: Img, mode: "dark" | "light", s: number): Uint8Array {
   const { data, width: w, height: h } = img, m = new Uint8Array(w * h);
-  const dT = 70 + 130 * s, lT = 245 - (30 + 70 * s);
+  const dT = inkThreshold(img, s), lT = 245 - (30 + 70 * s);
   for (let i = 0; i < w * h; i++) {
     const r = data[i * 4], g = data[i * 4 + 1], b = data[i * 4 + 2], l = 0.299 * r + 0.587 * g + 0.114 * b, sat = Math.max(r, g, b) - Math.min(r, g, b);
     m[i] = mode === "dark" ? (l < dT ? 1 : 0) : l > lT && sat < 48 ? 1 : 0;
@@ -53,8 +62,17 @@ function wallMask(img: Img, mode: "dark" | "light", s: number): Uint8Array {
   return m;
 }
 
+/** Ink density in a (2r+1)² window — hatched / filled wall bands are dense, furniture lines, text and dimension strings are not. */
+function densityMask(img: Img, inkT: number, r: number, thr: number): Uint8Array {
+  const { data, width: w, height: h } = img, W1 = w + 1, ii = new Int32Array(W1 * (h + 1));
+  for (let y = 0; y < h; y++) { let row = 0; for (let x = 0; x < w; x++) { const i = (y * w + x) * 4; row += 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2] < inkT ? 1 : 0; ii[(y + 1) * W1 + x + 1] = ii[y * W1 + x + 1] + row; } }
+  const m = new Uint8Array(w * h);
+  for (let y = 0; y < h; y++) { const y0 = Math.max(0, y - r), y1 = Math.min(h, y + r + 1); for (let x = 0; x < w; x++) { const x0 = Math.max(0, x - r), x1 = Math.min(w, x + r + 1); const n = ii[y1 * W1 + x1] - ii[y0 * W1 + x1] - ii[y1 * W1 + x0] + ii[y0 * W1 + x0]; m[y * w + x] = n / ((y1 - y0) * (x1 - x0)) > thr ? 1 : 0; } }
+  return m;
+}
+
 function guessMode(img: Img, s: number): "dark" | "light" {
-  const { data, width: w, height: h } = img; let dark = 0, white = 0; const n = w * h, dT = 70 + 130 * s;
+  const { data, width: w, height: h } = img; let dark = 0, white = 0; const n = w * h, dT = inkThreshold(img, s);
   for (let i = 0; i < n; i++) { const l = 0.299 * data[i * 4] + 0.587 * data[i * 4 + 1] + 0.114 * data[i * 4 + 2]; if (l < dT) dark++; if (l > 235) white++; }
   // line drawing: mostly white paper with a minority of dark pixels
   return white / n > 0.45 && dark / n < 0.3 ? "dark" : "light";
@@ -95,6 +113,26 @@ function planBox(mask: Uint8Array, w: number, h: number) {
   return { x0, y0, x1, y1 };
 }
 
+/** Keeps the building: the biggest connected wall network (drops frames, title blocks, dimension strings). */
+function keepMain(mask: Uint8Array, w: number, h: number): Uint8Array {
+  const lab = new Int32Array(w * h), q = new Int32Array(w * h), comps: { area: number; x0: number; y0: number; x1: number; y1: number }[] = [{ area: 0, x0: 0, y0: 0, x1: 0, y1: 0 }];
+  for (let i = 0; i < w * h; i++) {
+    if (!mask[i] || lab[i]) continue;
+    const id = comps.length, c = { area: 0, x0: w, y0: h, x1: 0, y1: 0 }; let qs = 0, qe = 0; q[qe++] = i; lab[i] = id;
+    while (qs < qe) {
+      const p = q[qs++], x = p % w, y = (p - x) / w; c.area++;
+      if (x < c.x0) c.x0 = x; if (x > c.x1) c.x1 = x; if (y < c.y0) c.y0 = y; if (y > c.y1) c.y1 = y;
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) { const xx = x + dx, yy = y + dy; if (xx < 0 || yy < 0 || xx >= w || yy >= h) continue; const n = yy * w + xx; if (mask[n] && !lab[n]) { lab[n] = id; q[qe++] = n; } }
+    }
+    comps.push(c);
+  }
+  let best = 1; for (let k = 2; k < comps.length; k++) if (comps[k].area > comps[best].area) best = k;
+  if (comps.length < 2) return mask;
+  const M = comps[best], keep = new Uint8Array(comps.length);
+  for (let k = 1; k < comps.length; k++) { const c = comps[k]; keep[k] = k === best || (c.x0 >= M.x0 - 4 && c.x1 <= M.x1 + 4 && c.y0 >= M.y0 - 4 && c.y1 <= M.y1 + 4 && c.area >= M.area * 0.01) ? 1 : 0; }
+  const out = new Uint8Array(w * h); for (let i = 0; i < w * h; i++) if (lab[i] && keep[lab[i]]) out[i] = 1; return out;
+}
+
 function strokeWidth(mask: Uint8Array, w: number, h: number): number {
   const runs: number[] = [];
   const step = Math.max(1, Math.floor(Math.min(w, h) / 120));
@@ -124,13 +162,35 @@ function maxRect(g: Uint8Array, bw: number, bh: number): Rect & { area: number }
 
 /* ---------- main ---------- */
 export function detectRooms(src: Img, o: DetectOpts): Detection {
+  const a = detectWith(src, o, false);
+  if (a.mode !== "dark") return a;
+  const b = detectWith(src, o, true);
+  const score = (d: Detection) => d.rooms.reduce((t, r) => t + r.w * r.h, 0);
+  const best = score(b) > score(a) * 1.15 ? b : a;
+  return best;
+}
+
+function detectWith(src: Img, o: DetectOpts, useDensity: boolean): Detection {
   const warnings: string[] = [];
   const img = downscale(src, 900), w = img.width, h = img.height, s = Math.min(1, Math.max(0, o.sensitivity));
   const mode = o.mode === "auto" ? guessMode(img, s) : o.mode;
   let mask = wallMask(img, mode, s);
+  if (mode === "dark" && useDensity) {
+    // architectural drawings: walls are dense (hatched / filled / double-lined) bands, everything else is thin ink
+    const b0 = planBox(mask, w, h), ppm0 = Math.max(1, (b0.x1 - b0.x0 + 1) / Math.max(1, o.widthM));
+    const dm = keepMain(densityMask(img, inkThreshold(img, s), Math.max(1, Math.round(0.07 * ppm0)), 0.55 - 0.34 * s), w, h);
+    let n = 0; for (let i = 0; i < dm.length; i++) n += dm[i];
+    if (n > w * h * 0.004) mask = dm;
+  }
 
   // stroke width → thin strokes (arcs, furniture, text) are removed when walls are solid
   let sw = strokeWidth(mask, w, h);
+  if (sw < 4 && mode === "dark") {
+    // line drawings: walls are the thicker strokes; furniture, text and dimension lines are hairlines. Keep only strokes ≥3 px.
+    const op = morph(morph(mask, w, h, 1, false), w, h, 1, true); let n0 = 0, n1 = 0;
+    for (let i = 0; i < mask.length; i++) { n0 += mask[i]; n1 += op[i]; }
+    if (n1 > w * h * 0.004 && n1 > n0 * 0.12) { const m2 = keepMain(op, w, h); const sw2 = strokeWidth(m2, w, h); if (sw2 >= 3) { mask = m2; sw = sw2; } }
+  }
   if (sw >= 4) { const r = Math.max(1, Math.min(5, Math.round(sw / (mode === "light" ? 2.6 : 4)))); mask = morph(morph(mask, w, h, r, false), w, h, r, true); sw = strokeWidth(mask, w, h); }
   else warnings.push("Walls look like thin outlines, so door arcs and furniture may split rooms. Raise the sensitivity or fix rooms by hand.");
 
@@ -197,6 +257,11 @@ export function detectRooms(src: Img, o: DetectOpts): Detection {
   }
   const tiny = raw.filter((r) => (r.w * r.h) / (ppm * ppm) < 3.5).length;
   if (raw.length >= 3 && tiny / raw.length > 0.5) warnings.push("Many tiny rooms were found. This looks like a coloured render or photo, which can't be read reliably. Press Undo, then trace the rooms with “Draw rooms” (your plan stays underneath as a guide).");
+  { // drop slivers: dimension strings, title-block cells, furniture outlines
+    let dropped = 0;
+    for (let i = raw.length - 1; i >= 0; i--) { const r = raw[i], a = (r.w * r.h) / (ppm * ppm), m = Math.min(r.w, r.h) / ppm; if (m < 1.0 || a < 2.4) { raw.splice(i, 1); dropped++; } }
+    if (dropped) warnings.push(`${dropped} tiny shape${dropped === 1 ? "" : "s"} (smaller than a closet) ${dropped === 1 ? "was" : "were"} ignored.`);
+  }
   if (!raw.length) warnings.push("No enclosed rooms were found. Try the other wall colour option, change the sensitivity, or draw the rooms by hand.");
 
   // → metres, inflate to wall centre-lines, snap shared edges
@@ -248,7 +313,48 @@ export function guessKinds(rooms: Rect[]): GuessKind[] {
     const a = area[i], long = Math.max(r.w, r.h) / Math.min(r.w, r.h);
     if (i === big && a > 14) return "living";
     if (long > 2.6 && Math.min(r.w, r.h) < 2.3) return "hall";
-    if (a < 6.5) return "bath";
+    if (a < 5) return "store";
     return "bedroom";
   });
+}
+
+/* ---------- seeded growth: rooms from printed labels ---------- */
+export interface Seed { cx: number; cy: number; area?: number }   // cx, cy = fractions of the image; area in m²
+export interface Seeded { w: number; h: number; ppm: number; bx: number; by: number; rects: (Rect | null)[] }
+
+/** Grows a rectangle outward from each label until it meets a wall (thick stroke), a neighbour, or its printed area. */
+export function seedRooms(src: Img, widthM: number, seeds: Seed[]): Seeded {
+  const img = downscale(src, 900), w = img.width, h = img.height;
+  const ink = wallMask(img, "dark", 0.5);
+  const walls = morph(morph(ink, w, h, 1, false), w, h, 1, true);
+  const box = planBox(walls, w, h), ppm = Math.max(1, (box.x1 - box.x0 + 1) / Math.max(1, widthM));
+  const R: { x0: number; y0: number; x1: number; y1: number; on: boolean[] }[] = seeds.map((s) => { const cx = Math.round(s.cx * w), cy = Math.round(s.cy * h); return { x0: cx - 3, y0: cy - 3, x1: cx + 3, y1: cy + 3, on: [true, true, true, true] }; });
+  const lim = (i: number) => (seeds[i].area ? seeds[i].area! * 1.08 : 45) * ppm * ppm;
+  const wallHit = (x0: number, y0: number, x1: number, y1: number) => { let n = 0, t = 0; for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) { t++; if (x < 0 || y < 0 || x >= w || y >= h || walls[y * w + x]) n++; } return t === 0 || n / t > 0.12; };
+  const overlap = (i: number, x0: number, y0: number, x1: number, y1: number) => R.some((o, j) => j !== i && x0 <= o.x1 + 1 && x1 >= o.x0 - 1 && y0 <= o.y1 + 1 && y1 >= o.y0 - 1);
+  const maxIter = Math.round(14 * ppm);
+  for (let it = 0; it < maxIter; it++) {
+    let any = false;
+    for (let i = 0; i < R.length; i++) {
+      const r = R[i]; if (!r.on.some(Boolean)) continue;
+      if ((r.x1 - r.x0 + 1) * (r.y1 - r.y0 + 1) >= lim(i)) { r.on = [false, false, false, false]; continue; }
+      for (let d = 0; d < 4; d++) {
+        if (!r.on[d]) continue;
+        const nx0 = d === 0 ? r.x0 - 1 : r.x0, nx1 = d === 1 ? r.x1 + 1 : r.x1, ny0 = d === 2 ? r.y0 - 1 : r.y0, ny1 = d === 3 ? r.y1 + 1 : r.y1;
+        // the new strip only
+        const sx0 = d === 0 ? nx0 : r.x0, sx1 = d === 1 ? nx1 : r.x1, sy0 = d === 2 ? ny0 : r.y0, sy1 = d === 3 ? ny1 : r.y1;
+        const sx0b = d === 1 ? nx1 : sx0, sx1b = d === 0 ? nx0 : sx1, sy0b = d === 3 ? ny1 : sy0, sy1b = d === 2 ? ny0 : sy1;
+        if (wallHit(sx0b, sy0b, sx1b, sy1b) || overlap(i, nx0, ny0, nx1, ny1) || nx0 < box.x0 - 2 || nx1 > box.x1 + 2 || ny0 < box.y0 - 2 || ny1 > box.y1 + 2) { r.on[d] = false; continue; }
+        r.x0 = nx0; r.x1 = nx1; r.y0 = ny0; r.y1 = ny1; any = true;
+      }
+    }
+    if (!any) break;
+  }
+  const half = 0.1 * ppm; // grow to the wall centre-line
+  const rects = R.map((r) => {
+    const rw = (r.x1 - r.x0 + 1) / ppm, rh = (r.y1 - r.y0 + 1) / ppm;
+    if (rw < 1.0 || rh < 1.0) return null;
+    return { x: (r.x0 - half - box.x0) / ppm, y: (r.y0 - half - box.y0) / ppm, w: rw + 0.2, h: rh + 0.2 };
+  });
+  return { w, h, ppm, bx: box.x0, by: box.y0, rects };
 }
