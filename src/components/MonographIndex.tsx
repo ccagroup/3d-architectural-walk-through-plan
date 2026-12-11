@@ -74,7 +74,7 @@ export default function MonographIndex({ residences, customIds, onOpen, onNew, o
           <button onClick={onNew} className="flex-1 min-h-[360px] border border-dashed border-charcoal/30 hover:border-bronze hover:bg-travertine/30 transition-colors flex flex-col items-center justify-center text-center px-8">
             <span className="title text-7xl text-bronze leading-none">+</span>
             <span className="title text-3xl mt-4">Add a residence</span>
-            <span className="mt-3 text-[13px] text-charcoal/60 max-w-[340px] leading-relaxed">Upload your floor plan, trace the rooms, and the house is built in 3D with doors, windows, furniture and a walkthrough.</span>
+            <span className="mt-3 text-[13px] text-charcoal/60 max-w-[340px] leading-relaxed">Draw your floor plan on a grid (or trace an uploaded one) and the house is built in 3D with doors, windows, furniture and a walkthrough.</span>
           </button>
         </article>
       </section>

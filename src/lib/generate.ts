@@ -1,3 +1,4 @@
+import { compilePlan, type PlanModel } from "./plan";
 import type { Residence, Room, RoomKind, Opening, Fixture, TourStop, Roof, Porch } from "@/data/schema";
 
 /**
@@ -6,7 +7,7 @@ import type { Residence, Room, RoomKind, Opening, Fixture, TourStop, Roof, Porch
  * This file turns that draft into a full `Residence` (doors, windows, fixtures, porch, roof, walkthrough).
  * It is deterministic, so only the draft is ever saved.
  */
-export interface DraftRoom { id: string; name: string; kind: RoomKind; x: number; y: number; w: number; d: number; openTo?: string[] }
+export interface DraftRoom { id: string; name: string; kind: RoomKind; x: number; y: number; w: number; d: number; openTo?: string[]; group?: string }
 export type PaletteId = "alabaster" | "terracotta" | "sage" | "bronze" | "midnight";
 export interface Draft {
   id: string;
@@ -20,6 +21,8 @@ export interface Draft {
   palette: PaletteId;
   porchStyle: "round" | "steel";
   links?: [string, string][];            // explicit door list; undefined = automatic
+  plan?: PlanModel;                      // drawn walls / doors / windows (tracing editor); when set it decides rooms, doors and windows
+  autoWindows?: boolean;                 // drawn plans: add windows to rooms that have none (default true)
 }
 
 export const PALETTES: Record<PaletteId, { name: string; wall: string; roof: string; roofName: string; trim: string; accent: string; plinth: string; paving: string; door: string; swatch: [string, string]; defaults: Residence["defaults"] }> = {
@@ -154,25 +157,30 @@ function subtract(span: Span, blocks: Span[]): Span[] {
 const longest = (s: Span[]): Span | null => s.reduce<Span | null>((best, x) => (!best || x[1] - x[0] > best[1] - best[0] ? x : best), null);
 
 export function generateResidence(d: Draft, number: string): Residence {
-  const rooms = normalize(d);
+  const C = d.plan ? compilePlan(d.plan) : null;
+  if (C && C.errors.length) throw new Error(C.errors[0]);
+  const rooms = C ? normalize({ ...d, rooms: C.rooms }) : normalize(d);
   const W = Math.max(...rooms.map((r) => r.x + r.w)), D = Math.max(...rooms.map((r) => r.y + r.d));
   const pal = PALETTES[d.palette] ?? PALETTES.alabaster;
-  const E = rooms.find((r) => r.id === d.entryRoom) ?? rooms[0];
+  const E = rooms.find((r) => r.id === (C ? C.entryRoom : d.entryRoom)) ?? rooms[0];
   const openings: Opening[] = [];
 
   /* front door + porch */
-  const eSpan = longest(outerSpans(rooms, E, "S").map(([a, b]) => [a, b] as Span)) ?? [E.x, E.x + E.w];
-  const doorW = eSpan[1] - eSpan[0] >= 1.6 ? 1.0 : 0.9;
-  const ex = q(Math.min(Math.max(d.entryX ?? (eSpan[0] + eSpan[1]) / 2, eSpan[0] + doorW / 2 + 0.3), eSpan[1] - doorW / 2 - 0.3));
-  const ey = E.y + E.d;
-  openings.push({ id: "o-entry", kind: "entry", x: ex, y: ey, axis: "h", width: doorW, height: 2.4, swing: "in" });
-  const pw = Math.min(3.6, eSpan[1] - eSpan[0]), px = q(Math.min(Math.max(ex - pw / 2, eSpan[0]), eSpan[1] - pw));
+  const man = C ? C.openings[0] : null;
+  const eSpan = (man ? longest(outerSpans(rooms, E, "S").filter(([a, b]) => man.x >= a - 0.01 && man.x <= b + 0.01)) : null) ?? longest(outerSpans(rooms, E, "S").map(([a, b]) => [a, b] as Span)) ?? [E.x, E.x + E.w];
+  const doorW = man ? man.width : eSpan[1] - eSpan[0] >= 1.6 ? 1.0 : 0.9;
+  const ex = man ? man.x : q(Math.min(Math.max(d.entryX ?? (eSpan[0] + eSpan[1]) / 2, eSpan[0] + doorW / 2 + 0.3), eSpan[1] - doorW / 2 - 0.3));
+  const ey = man ? man.y : E.y + E.d;
+  if (C) openings.push(...C.openings); else openings.push({ id: "o-entry", kind: "entry", x: ex, y: ey, axis: "h", width: doorW, height: 2.4, swing: "in" });
+  const pw = Math.max(1.6, Math.min(3.6, eSpan[1] - eSpan[0])), px = q(Math.min(Math.max(ex - pw / 2, eSpan[0]), eSpan[1] - pw));
   const porch: Porch = { x: px, y: ey, w: pw, d: 1.8, steps: 3, columnStyle: d.porchStyle, columns: pw >= 2.2 ? [[px + 0.3, ey + 1.6], [px + pw - 0.3, ey + 1.6]] : [], canopy: d.porchStyle === "steel" };
 
   /* windows: the longest outer wall of each room, plus a second on another side for big rooms */
   const blocked = (axis: "h" | "v", c: number): Span[] => openings.filter((o) => o.axis === axis && Math.abs((axis === "h" ? o.y : o.x) - c) < 0.05).map((o) => { const m = axis === "h" ? o.x : o.y; return [m - o.width / 2 - 0.3, m + o.width / 2 + 0.3] as Span; });
+  const hasOwnWindow = (m: DraftRoom) => rooms.filter((r) => r.group && r.group === m.group).some((r) => openings.some((o) => o.kind === "window" && (o.axis === "h" ? Math.abs(o.y - r.y) < 0.06 || Math.abs(o.y - (r.y + r.d)) < 0.06 : Math.abs(o.x - r.x) < 0.06 || Math.abs(o.x - (r.x + r.w)) < 0.06) && (o.axis === "h" ? o.x >= r.x - 0.01 && o.x <= r.x + r.w + 0.01 : o.y >= r.y - 0.01 && o.y <= r.y + r.d + 0.01)));
   for (const m of rooms) {
     if (m.kind === "hall") continue;
+    if (C && (d.autoWindows === false || hasOwnWindow(m))) continue;
     const small = m.kind === "bath" || m.kind === "ensuite" || m.kind === "store";
     const cand: { side: Side; span: Span }[] = [];
     (["N", "S", "E", "W"] as Side[]).forEach((s) => outerSpans(rooms, m, s).forEach((sp) => { const si = sideInfo(m, s); const fr = subtract(sp, blocked(si.h ? "h" : "v", si.c)); const best = longest(fr); if (best && best[1] - best[0] >= 0.9) cand.push({ side: s, span: best }); }));
@@ -190,8 +198,8 @@ export function generateResidence(d: Draft, number: string): Residence {
   }
 
   /* interior doors */
-  const links = d.links ?? autoLinks(d);
-  for (const [a, b] of links) {
+  const links = C ? C.links : d.links ?? autoLinks(d);
+  for (const [a, b] of C ? [] : links) {
     const A = rooms.find((r) => r.id === a), B = rooms.find((r) => r.id === b); if (!A || !B) continue;
     const s = shared(A, B); if (!s) continue;
     const pub = PUBLIC.includes(A.kind) && PUBLIC.includes(B.kind);
@@ -285,18 +293,22 @@ export function generateResidence(d: Draft, number: string): Residence {
     master: "Built-in wardrobe · principal bedroom", bath: "Shower · WC · vanity", ensuite: "Private bathroom", hall: "Circulation",
   };
   const bedN = new Map<string, number>(); let bn = 1;
-  const stops: TourStop[] = order.map((id) => {
-    const m = rooms.find((r) => r.id === id)!;
+  const grpSeen = new Set<string>();
+  const stops: TourStop[] = order.filter((id) => { const g = rooms.find((r) => r.id === id)?.group; if (!g) return true; if (grpSeen.has(g)) return false; grpSeen.add(g); return true; }).map((id) => {
+    const m0 = rooms.find((r) => r.id === id)!;
+    const parts = m0.group ? rooms.filter((r) => r.group === m0.group) : [m0];
+    const m = parts.length > 1 ? { ...m0, w: Math.max(...parts.map((r) => r.x + r.w)) - Math.min(...parts.map((r) => r.x)), d: Math.max(...parts.map((r) => r.y + r.d)) - Math.min(...parts.map((r) => r.y)) } : m0;
     const pill = m.kind === "living" || m.kind === "dining" || m.kind === "kitchen" || m.kind === "bedroom" || m.kind === "master" ? m.name : undefined;
     if (m.kind === "bedroom") bedN.set(id, bn++);
     return { room: id, ...(pill ? { pill } : {}), callout: { title: m.name, detail: `${f1(m.w)} × ${f1(m.d)} m · ${DETAIL[m.kind]}` } };
   });
 
+  const wings = d.roof === "hip" ? footprintWings(rooms) : null;
   const roof: Roof = d.roof === "flat"
     ? { type: "flat", overhang: 0.35, parapet: 0.9, terrace: false, material: pal.roofName.replace("roof tiles", "membrane"), color: pal.roof }
     : d.roof === "gable"
       ? { type: "gable", pitchDeg: 26, ridgeAxis: W >= D ? "x" : "y", overhang: 0.6, material: pal.roofName, color: pal.roof }
-      : { type: "hip", pitchDeg: 28, overhang: 0.6, ...(d.entranceGable ? { frontGable: { x: px, w: Math.max(pw, 2.6) } } : {}), material: pal.roofName, color: pal.roof };
+      : { type: "hip", pitchDeg: 28, overhang: 0.6, ...(wings ? { wings } : {}), ...(d.entranceGable && Math.abs(ey - D) < 0.06 ? { frontGable: { x: px, w: Math.max(pw, 2.6) } } : {}), material: pal.roofName, color: pal.roof };
 
   const beds = rooms.filter((r) => r.kind === "bedroom" || r.kind === "master").length;
   return {
@@ -316,6 +328,33 @@ export function generateResidence(d: Draft, number: string): Residence {
       stops,
     },
   };
+}
+
+/** Non-rectangular footprints: cover the union of the rooms with a few large rectangles (one hip each). */
+export function footprintWings(rooms: DraftRoom[]): { x: number; y: number; w: number; d: number }[] | null {
+  const xs = [...new Set(rooms.flatMap((r) => [r.x, r.x + r.w]))].sort((a, b) => a - b), ys = [...new Set(rooms.flatMap((r) => [r.y, r.y + r.d]))].sort((a, b) => a - b);
+  const nx = xs.length - 1, ny = ys.length - 1; if (nx < 1 || ny < 1) return null;
+  const inU = (i: number, j: number) => rooms.some((r) => xs[i] >= r.x - EPS && xs[i + 1] <= r.x + r.w + EPS && ys[j] >= r.y - EPS && ys[j + 1] <= r.y + r.d + EPS);
+  const U = Array.from({ length: ny }, (_, j) => Array.from({ length: nx }, (_, i) => inU(i, j)));
+  let total = 0, area = 0; for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) if (U[j][i]) area += (xs[i + 1] - xs[i]) * (ys[j + 1] - ys[j]);
+  total = (xs[nx] - xs[0]) * (ys[ny] - ys[0]);
+  if (area > total * 0.985) return null;
+  const left = U.map((row) => row.slice()), out: { x: number; y: number; w: number; d: number }[] = [];
+  while (out.length < 8) {
+    let best: [number, number, number, number] | null = null, ba = 0;
+    for (let j0 = 0; j0 < ny; j0++) for (let i0 = 0; i0 < nx; i0++) for (let j1 = j0; j1 < ny; j1++) {
+      let ok = true, i1 = i0 - 1;
+      for (let i = i0; i < nx && ok; i++) { for (let j = j0; j <= j1; j++) if (!U[j][i]) { ok = false; break; } if (ok) i1 = i; }
+      if (i1 < i0) continue;
+      for (let e = i0; e <= i1; e++) { let fresh = false; for (let j = j0; j <= j1 && !fresh; j++) for (let i = i0; i <= e; i++) if (left[j][i]) { fresh = true; break; } if (!fresh) continue;
+        const a = (xs[e + 1] - xs[i0]) * (ys[j1 + 1] - ys[j0]); if (a > ba) { ba = a; best = [i0, j0, e, j1]; } }
+    }
+    if (!best) break;
+    const [i0, j0, e, j1] = best; out.push({ x: xs[i0], y: ys[j0], w: xs[e + 1] - xs[i0], d: ys[j1 + 1] - ys[j0] });
+    for (let j = j0; j <= j1; j++) for (let i = i0; i <= e; i++) left[j][i] = false;
+    if (!left.some((row) => row.some(Boolean))) break;
+  }
+  return out.length > 1 ? out : null;
 }
 
 export const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "room";
