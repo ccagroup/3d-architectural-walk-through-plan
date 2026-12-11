@@ -69,11 +69,11 @@ export default function FinishesDrawer({ res, open, onToggle, f, setF, selection
 
   return (
     <>
-      <button onClick={onToggle} aria-label="Toggle finishes" style={{ right: open ? 316 : 20 }} className="spec absolute top-[84px] z-10 bg-alabaster/92 backdrop-blur border border-hairline px-3 py-2 hover:text-bronze transition-[right,color] duration-500">
-        {open ? "Close ✕" : "Customize Finishes"}
+      <button onClick={onToggle} aria-label="Toggle finishes" style={{ right: open ? 316 : 20 }} className={`spec absolute top-[84px] z-10 bg-alabaster/92 backdrop-blur border border-hairline px-3 py-2 hover:text-bronze transition-[right,color] duration-500 sm:right-5 ${open ? "max-sm:hidden" : ""}`}>
+        {open ? "Close ✕" : <><span className="hidden sm:inline">Customize </span>Finishes</>}
       </button>
       <aside className={`absolute top-[76px] right-0 bottom-[88px] w-[300px] max-w-[88vw] bg-alabaster/92 backdrop-blur-md border-l border-y border-hairline transition-transform duration-500 flex flex-col ${open ? "translate-x-0" : "translate-x-full"}`}>
-        <div className="p-5 pb-0"><p className="spec text-bronze">Atelier Mode</p><h3 className="title text-2xl mb-3">Customize Finishes</h3><div className="flex">{tabBtn("finishes", "Finishes")}{tabBtn("spec", "Specification")}</div></div>
+        <div className="p-5 pb-0 relative"><button onClick={onToggle} className="sm:hidden spec absolute top-4 right-4 px-2 py-1 border border-hairline">Close ✕</button><p className="spec text-bronze">Atelier Mode</p><h3 className="title text-2xl mb-3">Customize Finishes</h3><div className="flex">{tabBtn("finishes", "Finishes")}{tabBtn("spec", "Specification")}</div></div>
         <div className="flex-1 overflow-y-auto p-5">
           {tab === "finishes" ? (
             <>

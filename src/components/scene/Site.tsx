@@ -6,7 +6,7 @@ import type { Residence } from "@/data/schema";
 import { groundTexture, pavingTexture } from "@/lib/textures";
 import { Box, Cyl } from "./prims";
 
-export default function Site({ res, sunShadows = true }: { res: Residence; sunShadows?: boolean }) {
+export default function Site({ res, sunShadows = true, lite = false }: { res: Residence; sunShadows?: boolean; lite?: boolean }) {
   const W = res.footprint.w, D = res.footprint.d, pr = res.porch;
   const entry = res.openings.find((o) => o.kind === "entry")!, ex = entry.x;
   const lx0 = W / 2 - res.lot.w / 2, lx1 = W / 2 + res.lot.w / 2, zB = -3, zF = -3 + res.lot.d;
@@ -31,15 +31,15 @@ export default function Site({ res, sunShadows = true }: { res: Residence; sunSh
   return (
     <group>
       <Sky distance={4500} sunPosition={[-0.45, 0.62, 0.8]} turbidity={3.2} rayleigh={1.1} mieCoefficient={0.004} mieDirectionalG={0.8} />
-      <Environment resolution={256} frames={1} background={false}>
+      <Environment resolution={lite ? 128 : 256} frames={1} background={false}>
         <Lightformer form="rect" intensity={1.5} position={[0, 8, 6]} scale={[30, 8, 1]} rotation-x={Math.PI / 2.4} color="#FFF6E5" />
         <Lightformer form="rect" intensity={0.7} position={[-12, 3, 0]} scale={[12, 6, 1]} rotation-y={Math.PI / 2} color="#BFD8EE" />
         <Lightformer form="rect" intensity={0.6} position={[12, 3, 4]} scale={[12, 6, 1]} rotation-y={-Math.PI / 2} color="#FFFFFF" />
       </Environment>
-      <hemisphereLight args={["#DCE9F5", "#8A7A62", 0.3]} />
+      <hemisphereLight args={["#DCE9F5", "#8A7A62", lite ? 0.55 : 0.3]} />
       <directionalLight
         position={sun} target-position={[W / 2, 0, D / 2]} intensity={3.4} color="#FFF1DA" castShadow={sunShadows}
-        shadow-mapSize={[4096, 4096]} shadow-camera-left={-24} shadow-camera-right={24} shadow-camera-top={24} shadow-camera-bottom={-24}
+        shadow-mapSize={lite ? [1536, 1536] : [4096, 4096]} shadow-camera-left={-24} shadow-camera-right={24} shadow-camera-top={24} shadow-camera-bottom={-24}
         shadow-camera-near={1} shadow-camera-far={90} shadow-bias={-0.0003} shadow-normalBias={0.04}
       />
       <fog attach="fog" args={["#DCE6EC", 55, 260]} />

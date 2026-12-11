@@ -8,6 +8,7 @@ import { SIDES, same, type Handlers, type Scope, type Side, type Target } from "
 import { TILE_M, floorTexture } from "@/lib/textures";
 import { Box, Cyl } from "./prims";
 import { useMats, type Mats } from "./useMats";
+import { isTouch } from "@/lib/perf";
 import Roof from "./Roof";
 import Furniture from "./Furniture";
 import type { Item } from "@/lib/layout";
@@ -22,6 +23,8 @@ export default function House({ res, finishes, items, cut = false, lights = true
   selection?: Target | null; scope?: Scope; onSelect?: (t: Target | null) => void; onHover?: (t: Target | null) => void;
 }) {
   const mats = useMats(res, finishes);
+  // phones: only the four largest rooms get a point light (every light costs every pixel); the rest rely on the soft sky light
+  const litRooms = useMemo(() => new Set((isTouch() ? [...res.rooms].sort((a, b) => b.w * b.d - a.w * a.d).slice(0, 4) : res.rooms).map((r) => r.id)), [res]);
   const top = cut ? CUT_TOP : TOP;
   const boxes = useMemo(() => buildWalls(res, top), [res, top]);
   const W = res.footprint.w, D = res.footprint.d;
@@ -103,7 +106,7 @@ export default function House({ res, finishes, items, cut = false, lights = true
       ) : (
         <Box key={i} p={b.pos} s={b.size} m={b.kind === "band" ? mats.plinth : mats.base} />
       ))}
-      {res.rooms.map((rm) => <RoomShell key={rm.id} res={res} room={rm} f={finishes} mats={mats} cut={cut} lights={lights} h={h} selected={selection?.kind === "floor" && (selection.room === rm.id || scope === "house")} />)}
+      {res.rooms.map((rm) => <RoomShell key={rm.id} res={res} room={rm} f={finishes} mats={mats} cut={cut} lights={lights && litRooms.has(rm.id)} h={h} selected={selection?.kind === "floor" && (selection.room === rm.id || scope === "house")} />)}
       {res.openings.map((o) => <OpeningMesh key={o.id} o={o} res={res} mats={mats} W={W} D={D} cut={cut} />)}
       <Roof res={res} mats={mats} cut={cut} h={h} />
       <Furniture res={res} items={items} mats={mats} h={h} />

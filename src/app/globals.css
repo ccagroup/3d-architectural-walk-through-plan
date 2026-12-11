@@ -18,3 +18,7 @@ body { color: var(--charcoal); font-family: Inter, system-ui, sans-serif; -webki
 }
 /* No bounce, no glow: transitions are linear-ish and short */
 * { transition-timing-function: cubic-bezier(.22,.61,.36,1); }
+
+/* phones: no pull-to-refresh bounce while walking, no grey tap flash */
+html, body { overscroll-behavior: none; }
+* { -webkit-tap-highlight-color: transparent; }

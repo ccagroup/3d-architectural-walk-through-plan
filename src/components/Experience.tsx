@@ -2,6 +2,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import dynamic from "next/dynamic";
 import Lenis from "lenis";
+import { isTouch } from "@/lib/perf";
 import type { Residence } from "@/data/schema";
 import { defaultFinishes, type Finishes } from "@/data/materials";
 import { buildTour } from "@/lib/tour";
@@ -30,6 +31,9 @@ export default function Experience({ residences, resId, onPick, onHome, onNew, o
   const look = useRef<LookState>({ yaw: 0, pitch: 0, dragging: false });
   const lenis = useRef<Lenis | null>(null);
   const drag = useRef<{ x: number; y: number } | null>(null);
+  const [touch] = useState(isTouch);
+  const pillNav = useRef<HTMLElement>(null);
+  useEffect(() => { const n = pillNav.current, b = n?.querySelector<HTMLElement>('[data-active="true"]'); if (n && b) n.scrollTo({ left: b.offsetLeft - (n.clientWidth - b.clientWidth) / 2, behavior: "smooth" }); }, [hud.active]);
 
   useEffect(() => {
     const l = new Lenis({ lerp: 0.085, wheelMultiplier: 0.9 }); lenis.current = l;
@@ -63,6 +67,7 @@ export default function Experience({ residences, resId, onPick, onHome, onNew, o
     drag.current = { x: e.clientX, y: e.clientY }; look.current.dragging = true;
     const move = (ev: PointerEvent) => {
       if (!drag.current) return; const dx = ev.clientX - drag.current.x, dy = ev.clientY - drag.current.y; drag.current = { x: ev.clientX, y: ev.clientY };
+      if (ev.pointerType === "touch") { look.current.yaw += dx * 0.006; return; }   // vertical swipes belong to the page (walking)
       look.current.yaw += dx * 0.005; look.current.pitch = Math.max(-1.2, Math.min(1.2, look.current.pitch + dy * 0.004));
     };
     const up = () => { drag.current = null; look.current.dragging = false; window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", up); window.removeEventListener("pointercancel", up); };
@@ -75,26 +80,26 @@ export default function Experience({ residences, resId, onPick, onHome, onNew, o
 
   return (
     <>
-      <div className={`fixed inset-0 touch-none select-none ${hover ? "cursor-pointer" : "cursor-grab active:cursor-grabbing"}`} onPointerDown={onDown}>
+      <div className={`fixed inset-0 ${touch ? "touch-pan-y" : "touch-none"} select-none ${hover ? "cursor-pointer" : "cursor-grab active:cursor-grabbing"}`} onPointerDown={onDown}>
         <Scene key={res.id} res={res} finishes={finishes} tour={tour} progress={progress} look={look} paused={plan} selection={selection} scope={scope} onSelect={onSelect} onHover={setHover} />
       </div>
-      <div style={{ height: `${Math.max(900, Math.round(tour.length * 13))}vh` }} aria-hidden />
+      <div style={{ height: `${touch ? Math.max(560, Math.round(tour.length * 8)) : Math.max(900, Math.round(tour.length * 13))}lvh` }} aria-hidden />
 
       <div className="fixed inset-0 pointer-events-none z-10">
-        <header className="absolute top-0 inset-x-0 h-[76px] px-5 md:px-8 flex items-center justify-between bg-gradient-to-b from-alabaster/90 to-alabaster/0">
-          <div className="flex items-center gap-5 pointer-events-auto" data-ui>
+        <header className="absolute top-0 inset-x-0 h-[76px] px-3 sm:px-5 md:px-8 flex items-center justify-between gap-2 bg-gradient-to-b from-alabaster/90 to-alabaster/0">
+          <div className="flex items-center gap-2 sm:gap-5 pointer-events-auto min-w-0" data-ui>
             <button onClick={onHome} className="spec text-charcoal/70 hidden sm:block hover:text-bronze transition-colors text-left" title="Back to the monograph index">← Index <span className="text-charcoal/30">|</span> Atelier Residences <span className="text-bronze">· Designed by {DESIGNER}</span></button>
             <nav className="flex items-center border border-hairline bg-alabaster/80 backdrop-blur">
               {residences.map((r) => (
-                <button key={r.id} onClick={() => onPick(r.id)} className={`spec px-4 py-2 transition-colors ${r.id === resId ? "bg-charcoal text-alabaster" : "hover:text-bronze"}`}>{r.number}</button>
+                <button key={r.id} onClick={() => onPick(r.id)} className={`spec px-2.5 sm:px-4 py-2 transition-colors ${r.id === resId ? "bg-charcoal text-alabaster" : "hover:text-bronze"}`}>{r.number}</button>
               ))}
               <button onClick={onNew} title="Add a new residence from a floor plan" className="spec px-3 py-2 border-l border-hairline hover:text-bronze transition-colors">+</button>
             </nav>
             <span className="title text-xl hidden md:block">{res.title}</span>
           </div>
-          <div className="flex items-center gap-2 pointer-events-auto" data-ui>
+          <div className="flex items-center gap-2 pointer-events-auto shrink-0" data-ui>
             {onEdit && <button onClick={onEdit} className="spec px-4 py-2.5 border border-hairline bg-alabaster/85 backdrop-blur hover:border-bronze hover:text-bronze transition-colors">Edit Plan</button>}
-            <button onClick={() => setPlan(true)} className="spec px-4 py-2.5 border border-hairline bg-alabaster/85 backdrop-blur hover:border-bronze hover:text-bronze transition-colors">View Floor Plan / 2D &amp; 3D</button>
+            <button onClick={() => setPlan(true)} className="spec px-3 sm:px-4 py-2.5 border border-hairline bg-alabaster/85 backdrop-blur hover:border-bronze hover:text-bronze transition-colors"><span className="sm:hidden">Plan</span><span className="hidden sm:inline">View Floor Plan / 2D &amp; 3D</span></button>
           </div>
         </header>
 
@@ -106,15 +111,15 @@ export default function Experience({ residences, resId, onPick, onHome, onNew, o
           {callout && (<div className="border-l border-bronze pl-4 bg-alabaster/55 backdrop-blur-sm py-2 pr-3"><p className="spec text-bronze">Residence {res.number}</p><p className="title text-3xl leading-tight">{callout.title}</p><p className="spec text-charcoal/65 mt-1 normal-case tracking-wide text-[11px]">{callout.detail}</p></div>)}
         </div>
 
-        <p className={`absolute inset-x-0 bottom-[80px] text-center spec text-charcoal/55 transition-opacity duration-700 ${hud.p < 0.01 ? "opacity-100" : "opacity-0"}`}>Scroll to walk · Drag to look · Click a surface to customise</p>
+        <p className={`absolute inset-x-0 ${touch ? "top-[128px] px-8" : "bottom-[80px]"} text-center spec text-charcoal/55 transition-opacity duration-700 ${hud.p < 0.01 ? "opacity-100" : "opacity-0"}`}>{touch ? "Swipe up to walk · Drag sideways to look · Tap a surface to customise" : "Scroll to walk · Drag to look · Click a surface to customise"}</p>
 
         <p className={`absolute inset-x-0 bottom-[78px] text-center transition-opacity duration-200 ${hover ? "opacity-100" : "opacity-0"}`}>
           {hover && <span className="spec inline-block bg-charcoal text-alabaster px-3 py-1.5">Click to customise · {targetLabel(res, hover)}</span>}
         </p>
 
-        <nav data-ui className="pointer-events-auto absolute bottom-5 inset-x-0 mx-auto w-max max-w-[96vw] overflow-x-auto flex border border-hairline bg-alabaster/88 backdrop-blur">
+        <nav ref={pillNav} data-ui className="pointer-events-auto absolute bottom-5 inset-x-0 mx-auto w-max max-w-[96vw] overflow-x-auto flex border border-hairline bg-alabaster/88 backdrop-blur">
           {pills.map(({ s, i }) => (
-            <button key={s.id} onClick={() => jump(s.at)} className={`spec px-4 py-3 whitespace-nowrap border-r border-hairline last:border-r-0 transition-colors ${hud.active === i ? "text-bronze" : "text-charcoal/70 hover:text-charcoal"}`}>{s.label}</button>
+            <button key={s.id} data-active={hud.active === i} onClick={() => jump(s.at)} className={`spec px-4 py-3 whitespace-nowrap border-r border-hairline last:border-r-0 transition-colors ${hud.active === i ? "text-bronze" : "text-charcoal/70 hover:text-charcoal"}`}>{s.label}</button>
           ))}
         </nav>
       </div>
