@@ -116,8 +116,10 @@ export interface Report { errors: string[]; warnings: string[] }
 export function validate(d: Draft): Report {
   const errors: string[] = [], warnings: string[] = [];
   const rooms = normalize(d);
-  if (rooms.length < 2) { errors.push("Draw at least two rooms."); return { errors, warnings }; }
-  for (const r of rooms) if (r.w < 0.9 || r.d < 0.9) errors.push(`${r.name} is smaller than 0.9 m.`);
+  if (rooms.length < 2) { errors.push("No rooms yet — press “Read plan”, or draw the rooms over your plan."); return { errors, warnings }; }
+  const small = rooms.filter((r) => r.w < 0.9 || r.d < 0.9);
+  if (small.length === 1) errors.push(`${small[0].name} is narrower than 0.9 m (${small[0].w.toFixed(2)} × ${small[0].d.toFixed(2)} m).`);
+  else if (small.length > 1) errors.push(`${small.length} rooms are narrower than 0.9 m (${small.slice(0, 3).map((r) => r.name).join(", ")}${small.length > 3 ? "…" : ""}). Use “Remove tiny rooms” below.`);
   for (let i = 0; i < rooms.length; i++) for (let j = i + 1; j < rooms.length; j++) {
     const a = rooms[i], b = rooms[j];
     const ox = Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x), oy = Math.min(a.y + a.d, b.y + b.d) - Math.max(a.y, b.y);
