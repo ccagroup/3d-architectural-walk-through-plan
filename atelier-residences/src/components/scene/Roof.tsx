@@ -31,7 +31,8 @@ export default function Roof({ res, mats, cut, h }: { res: Residence; mats: Mats
   const entry = res.openings.find((o) => o.kind === "entry")!;
   const geo = useMemo(() => {
     if (ro.type !== "hip") return null;
-    const hip = hipGeometry(-ov, W + ov, -ov, D + ov, TOP, ro.pitchDeg ?? 24);
+    const wl = ro.wings?.length ? ro.wings : [{ x: 0, y: 0, w: W, d: D }];
+    const hips = wl.map((k, i) => hipGeometry(k.x - ov, k.x + k.w + ov, k.y - ov, k.y + k.d + ov, TOP + i * 0.0, ro.pitchDeg ?? 24));
     let gable: THREE.BufferGeometry | null = null, face: THREE.BufferGeometry | null = null;
     if (ro.frontGable) {
       const { x, w } = ro.frontGable, t = Math.tan(((ro.pitchDeg ?? 24) * Math.PI) / 180), gh = (w / 2) * t;
@@ -39,13 +40,13 @@ export default function Roof({ res, mats, cut, h }: { res: Residence; mats: Mats
       gable = mesh([[[x, y, z0], [xc, y + gh, z0], [xc, y + gh, z1], [x, y, z1]], [[xc, y + gh, z0], [x + w, y, z0], [x + w, y, z1], [xc, y + gh, z1]]]);
       face = mesh([[[x - 0.0, y, z1], [x + w, y, z1], [xc, y + gh, z1]]]);
     }
-    return { hip, gable, face };
+    return { hips, gable, face };
   }, [ro, W, D, ov, pr.d]);
 
   if (cut) return <Porch res={res} mats={mats} cut h={h} />;
   return (
     <group>
-      {geo && <mesh geometry={geo.hip} material={mats.roof} castShadow receiveShadow {...h({ kind: "roof" })} />}
+      {geo?.hips.map((g, i) => <mesh key={i} geometry={g} material={mats.roof} castShadow receiveShadow {...h({ kind: "roof" })} />)}
       {geo?.gable && <mesh geometry={geo.gable} material={mats.roof} castShadow receiveShadow {...h({ kind: "roof" })} />}
       {geo?.face && <mesh geometry={geo.face} material={res.exterior.accent ? mats.accent : mats.facade} castShadow />}
       {ro.type === "flat" && <group {...h({ kind: "roof" })}><FlatRoof res={res} mats={mats} entryX={entry.x} /></group>}

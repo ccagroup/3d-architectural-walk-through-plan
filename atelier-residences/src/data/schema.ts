@@ -69,6 +69,8 @@ export interface Roof {
   terrace?: boolean;             // flat roofs: railing + roof terrace
   pergola?: boolean;             // flat roofs: steel pergola over the terrace
   frontGable?: { x: number; w: number }; // hip roofs: gabled projection over the entrance (plan x-range)
+  /** Irregular plans: one hip per wing instead of a single hip over the whole footprint (plan rectangles, metres). */
+  wings?: { x: number; y: number; w: number; d: number }[];
   material: string;              // label for HUD / spec sheet
   color: string;                 // hex used by 3D + elevations
 }

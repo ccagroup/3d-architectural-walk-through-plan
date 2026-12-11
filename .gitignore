@@ -1,4 +1,17 @@
-﻿node_modules/
-.next/
+﻿# dependencies
+node_modules
+
+# Next.js build output
+.next
+out
+
+# OCR files are copied here by `npm install` (postinstall) — don't commit them
+public/ocr
+
+# env / logs / OS
 .env*
+npm-debug.log*
+.DS_Store
+Thumbs.db
 *.tsbuildinfo
+next-env.d.ts
